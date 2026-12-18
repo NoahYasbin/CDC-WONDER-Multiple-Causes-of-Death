@@ -397,5 +397,7 @@ All results come from two files in that folder. `analysis.R` reads the CDC WONDE
 
 Both members interpreted the results together, revised the full report, and shared equally in preparing and delivering the midpoint presentation.
 
+Rather than using GitHub to combine our code as we went, we emailed each other our files whenever one of us finished a section, and merged them into the shared `analysis.R` and `final_report.qmd`. The GitHub repository linked in Appendix C holds the final, combined version.
+
 Our third group member, William Dong, did not contribute to the analysis, the report or the presentation.
 
