@@ -1,0 +1,401 @@
+---
+title: "Unintentional Drug Poisoning Deaths in U.S. Counties, 2001–2020"
+subtitle: "Trends by age, the 2020 departure, and how much suppression matters (STAT 380 Final Report)"
+author:
+  - Noah Yasbin
+  - Jasmine Randhawa
+  - William Dong
+date: "December 18, 2026"
+format:
+  pdf:
+    toc: true
+    number-sections: true
+    colorlinks: true
+    geometry: margin=1in
+bibliography: references.bib
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+suppressPackageStartupMessages({
+  library(tidyverse)
+  library(patchwork)
+  library(knitr)
+})
+# analysis.R does all wrangling and model fitting; re-run it if results are missing or stale
+if (!file.exists("analysis_results.RData") ||
+    file.mtime("analysis_results.RData") < file.mtime("analysis.R")) source("analysis.R")
+load("analysis_results.RData")
+library(patchwork)
+theme_set(theme_minimal(base_size = 10) + theme(plot.title.position = "plot"))
+
+pct <- function(x, d = 0) sprintf(paste0("%+.", d, "f%%"), (x - 1) * 100)
+ci <- function(lo, hi, d = 0) sprintf(paste0("%+.", d, "f%% to %+.", d, "f%%"), (lo - 1) * 100, (hi - 1) * 100)
+big <- function(x) format(x, big.mark = ",")
+# latex tables as floats kept near their text (default longtables split across pages)
+tab <- function(x, ...) kable(x, format = "latex", booktabs = TRUE, ...) |>
+  kableExtra::kable_styling(latex_options = "HOLD_position", font_size = 9)
+method_labels <- c(
+  complete = "Complete case (all reported cells)",
+  balanced = "Balanced panel (reported all 20 years)",
+  zero = "Impute 0 (best case)",
+  half = "Impute half the bound (5 / 10)",
+  random = "Impute uniform random (10 draws)",
+  upper = "Impute upper bound (9 / 19, worst case)"
+)
+jump <- main_est |> filter(term == "2020 vs. trend")
+pre <- main_est |> filter(term == "Annual change 2001-2013")
+post <- main_est |> filter(term == "Annual change 2013-2019")
+n_series <- n_distinct(grid$fips, grid$age)
+by_year <- grid |>
+  group_by(year) |>
+  summarise(c10 = mean(cens10), c20 = mean(cens20),
+            observed = sum(deaths, na.rm = TRUE), max_hidden = 9 * sum(cens10))
+```
+
+# Introduction and research questions
+
+Drug overdose is one of the largest causes of premature death in the United States. National overdose death rates roughly quadrupled between 2001 and 2020, in waves usually described as prescription opioids (2000s), heroin (from about 2010), and illicitly manufactured fentanyl (from about 2013) [@hedegaard2021; @gladden2016]. 2020, the first year of the COVID-19 pandemic, was the deadliest year on record at the time [@hedegaard2021; @friedman2021].
+
+In this project we study county-level counts of **unintentional** drug poisoning deaths from CDC WONDER, broken down by year and ten-year age group. One feature of the data ends up shaping almost every decision we make. CDC suppresses any cell with fewer than 10 deaths, and it labels any rate based on fewer than 20 deaths as "Unreliable" [@wonderdoc]. That means a row is missing precisely because its death count is small, so the missing rows are not missing at random. This is known as left-censoring [@quick2019], and it is a form of missing-not-at-random (MNAR) data [@littlerubin2019].
+
+We ask three questions:
+
+1. **Trends by age.** How did unintentional drug poisoning death rates change from 2001 to 2020, and did growth differ across age groups?
+2. **The 2020 departure.** Was 2020 higher than what the trend of earlier years predicts, and by how much?
+3. **Sensitivity to suppression.** How often is a cell censored, and do the answers to (1) and (2) change when we treat censored and "Unreliable" cells in different ways (complete-case, simple imputation, best/worst case)?
+
+We also return to a claim from our midpoint presentation, that West Virginia stands far above every other state, and check it with a corrected rate calculation. Our target population is U.S. county–age groups with enough deaths to appear in WONDER at least once between 2001 and 2020, and we are careful in Section 5 about how far the results extend beyond it. All of our results are **descriptive and associational**. We do not observe drug supply, policy, or pandemic exposure, so nothing here can tell us what caused the changes we see.
+
+# Data and wrangling
+
+## Source
+
+The data come from the CDC WONDER **Multiple Cause of Death** database, 1999–2020 (<https://wonder.cdc.gov/mcd.html>) [@wonder], produced by the National Center for Health Statistics from U.S. death certificates. We built the file with a query on the WONDER website: results grouped by **County**, **Year** and **Ten-Year Age Groups**; years 2001–2020; and underlying cause of death restricted to unintentional drug poisoning (ICD-10 codes X40–X44, accidental poisoning by drugs). Each row is one county–year–age **cell** with the number of deaths, the population, and a crude rate with 95% confidence interval. Populations are Census bridged-race estimates: revised intercensal estimates for 2001–2009 and postcensal estimates for later years [@wonderdoc]. The file has `r big(nrow(raw))` rows covering `r n_distinct(obs$fips)` counties in `r n_distinct(obs$state)` states and D.C.
+
+*Intentional vs. unintentional.* The manner of death (accident, suicide, homicide, undetermined) is recorded on the death certificate by the certifying medical examiner, coroner or physician, usually after an investigation and toxicology testing. NCHS then codes accidental drug poisonings to X40–X44. Suicides (X60–X64), assaults (X85) and undetermined-intent poisonings (Y10–Y14) are excluded from our data [@nida]. Certification practices differ across jurisdictions and over time, which is a measurement limitation discussed in @sec-limits.
+
+## Wrangling
+
+1. **Renaming and types.** We kept the county FIPS code as text (it has leading zeros), extracted the state from the county label, and dropped the single 75–84 row (one cell in 20 years). We recompute every rate as deaths / population × 100,000 instead of using WONDER's rate column, which contains the string "Unreliable" for `r scales::percent(mean(obs$wonder_unreliable), 1)` of rows. We verified that "Unreliable" appears exactly when deaths are 10–19.
+2. **Data contract checks.** The code asserts one row per county × year × age, no counts below 10, and no missing populations.
+3. **Completing the grid.** Suppressed cells are simply absent from the export. We define the **analysis universe** as every county–age series that is reported in at least one year (`r big(n_series)` series), crossed with all 20 years: `r big(nrow(grid))` cells. A cell absent from the export is **censored**: its true count is between 0 and 9. Counties never reported in any age group (most of the roughly 3,100 U.S. counties) are outside this universe; we return to this in @sec-limits.
+4. **Population for censored cells.** WONDER omits the population along with the deaths. Following the instructor's suggestion, we borrow it from the same county–age series in other years: log-linear interpolation between observed years, held constant beyond the first or last observed year. To check this, we removed each interior observed year in turn and re-predicted it: the median absolute error was `r scales::percent(median(pop_check$ape), 0.1)` and the 95th percentile `r scales::percent(quantile(pop_check$ape, 0.95), 0.1)` (`r big(nrow(pop_check))` checks). Populations change slowly, so this adds little error.
+5. **Two censoring thresholds.** `cens10` flags cells with fewer than 10 deaths (count in 0–9). `cens20` additionally flags the "Unreliable" cells with 10–19 deaths and treats them the same way (count in 0–19), as the instructor suggested.
+6. **County size.** The extract has no urban–rural code. As a proxy we estimate each county's total population as its largest ten-year age-group population divided by 0.14 (each adult ten-year age group holds roughly 13–15% of a county's population) and cut it at 250,000 and 1 million, the population breaks NCHS uses for metro areas [@ingram2014]. This gives `r sum(county_size$size == "Small (<250k)")` small, `r sum(county_size$size == "Medium (250k-1M)")` medium and `r sum(county_size$size == "Large (>1M)")` large counties. *Note:* these county populations are **estimates** derived from the age-group populations in our file, not official county totals, and the classes measure size rather than rurality. We chose not to re-query WONDER with the official NCHS urban–rural codes; the estimate is adequate for the descriptive comparisons in Section 3 and is used nowhere else.
+7. **Balanced panel.** For the main trend model we keep the `r n_distinct(panel$fips, panel$age)` county–age series (`r n_distinct(panel$fips)` counties, ages `r paste(levels(droplevels(panel$age)), collapse = ", ")`) that are reported in all 20 years, so the set of places is fixed over time and no cell is censored.
+
+# Exploratory analysis
+
+## How often are cells censored?
+
+Censoring turns out to be the norm rather than the exception. Across the universe, `r scales::percent(mean(grid$cens10), 1)` of cells are suppressed (<10 deaths) and `r scales::percent(mean(grid$cens20), 1)` are suppressed or "Unreliable" (<20). @fig-censoring A shows that this varies strongly over time and by county size. In 2001, `r scales::percent(by_year$c10[1], 1)` of cells were suppressed; by 2020 only `r scales::percent(by_year$c10[20], 1)` were, because death counts rose past the threshold. Small counties are censored in `r scales::percent(mean(grid$cens10[grid$size == "Small (<250k)"]), 1)` of their cells and large counties in `r scales::percent(mean(grid$cens10[grid$size == "Large (>1M)"]), 1)`.
+
+How many deaths could be hiding? Each suppressed cell holds at most 9 deaths. @fig-censoring B compares the reported deaths in the universe with that upper bound. In 2001 the hidden deaths could, in the worst case, be `r round(by_year$max_hidden[1] / by_year$observed[1], 1)` times the reported ones; by 2020 at most `r scales::percent(by_year$max_hidden[20] / by_year$observed[20], 1)` as many. So the answer to the instructor's question, whether censoring happens often enough to matter, depends on the year. It could matter a great deal in the early years and in small counties, and much less from 2016 on. Unfortunately, that is the kind of pattern that can bias a trend. If early years are undercounted more than later ones, the estimated growth will be too large.
+
+```{r}
+#| label: fig-censoring
+#| fig-cap: "Censoring in the analysis universe. (A) Share of county–age cells that are censored, by county size; solid lines use the 10-death suppression threshold, dashed lines also count the 10–19 'Unreliable' cells. (B) Deaths in reported cells (bars) versus the largest number that could be hidden in suppressed cells (9 per cell, line)."
+#| fig-width: 8
+#| fig-height: 3.4
+pA <- grid |>
+  group_by(year, size) |>
+  summarise(`< 10 deaths` = mean(cens10), `< 20 deaths` = mean(cens20), .groups = "drop") |>
+  pivot_longer(starts_with("<"), names_to = "Threshold", values_to = "share") |>
+  ggplot(aes(year, share, colour = size, linetype = Threshold)) +
+  geom_line(linewidth = 0.8) +
+  scale_y_continuous(labels = scales::percent, limits = c(0, 1)) +
+  scale_colour_viridis_d(end = 0.8) +
+  labs(title = "A. Share of cells censored", x = NULL, y = NULL, colour = "County size", linetype = NULL)
+pB <- by_year |>
+  ggplot(aes(year)) +
+  geom_col(aes(y = observed), fill = "grey60") +
+  geom_line(aes(y = max_hidden), colour = "firebrick", linewidth = 0.9) +
+  geom_point(aes(y = max_hidden), colour = "firebrick", size = 1) +
+  scale_y_continuous(labels = scales::comma) +
+  labs(title = "B. Reported deaths vs. maximum hidden", x = NULL, y = "Deaths")
+pA + pB + plot_layout(widths = c(1.3, 1), guides = "collect") & theme(legend.position = "bottom", legend.box = "horizontal")
+```
+
+## Death rates by county size, with bounds
+
+Since we now have a population for every censored cell (item 4 above), we can put bounds on the true pooled rate in each group. Setting every censored cell to 0 gives a **lower bound**, and setting it to 9 gives an **upper bound**. @fig-size-rates shows these bounds by county size, along with the "reported cells only" rate, which divides reported deaths by the population of reported cells only.
+
+```{r}
+#| label: fig-size-rates
+#| fig-cap: "Pooled death rate per 100,000 (ages 15–74) by county size. The band runs from the lower bound (censored cells = 0) to the upper bound (censored cells = 9). The dashed line uses reported cells only, which drops the population of censored cells from the denominator."
+#| fig-width: 8
+#| fig-height: 3.2
+grid |>
+  group_by(year, size) |>
+  summarise(
+    lower = sum(deaths, na.rm = TRUE) / sum(population) * 1e5,
+    upper = sum(coalesce(deaths, 9)) / sum(population) * 1e5,
+    reported = sum(deaths, na.rm = TRUE) / sum(population[!cens10]) * 1e5,
+    .groups = "drop"
+  ) |>
+  ggplot(aes(year)) +
+  geom_ribbon(aes(ymin = lower, ymax = upper), fill = "steelblue", alpha = 0.35) +
+  geom_line(aes(y = reported), linetype = 2) +
+  facet_wrap(~size) +
+  labs(x = NULL, y = "Deaths per 100,000")
+```
+
+The most striking result is that the reported-cells-only rate lies *above the upper bound* in every size class in most years. Dropping censored cells from the denominator leaves only the county–age groups that happened to have a bad year, which inflates the rate. This is the denominator problem the instructor raised. The bounds also differ a lot by county size. They are tight for large counties throughout, but for small counties they stay wide until about 2019. In 2001, for example, the small-county rate could be anywhere from near 0 to about 52 per 100,000, so we cannot say how quickly small-county rates rose in the early years. Even so, the 2020 lower bound is higher than the 2001–2005 upper bound in every size class, which means the overall rise is real and not a product of suppression. By 2020, small counties have the highest rates and large counties the lowest. This partly answers a peer question about rural areas, but with a caveat. Our "small" counties are only the ones that reached 10 deaths in some age group at least once, and that requirement favors small counties with high rates.
+
+## Revisiting West Virginia
+
+At the midpoint we showed West Virginia's 2020 rate far above all other states. The instructor asked whether this came from averaging county rates, which lets a few small counties with high rates dominate. @tbl-states compares three calculations for 2020: the unweighted mean of cell rates, the pooled rate among reported cells (what the midpoint figure used), and the bounds that also count the population of censored cells.
+
+```{r}
+#| label: tbl-states
+#| tbl-cap: "2020 death rate per 100,000 (ages 15–74) for the eight highest states, computed three ways within the analysis universe. States with at least 3 counties in the universe."
+st <- grid |>
+  filter(year == 2020) |>
+  group_by(state) |>
+  summarise(
+    Counties = n_distinct(fips),
+    `Mean of cell rates` = mean(deaths / population, na.rm = TRUE) * 1e5,
+    `Pooled, reported cells` = sum(deaths, na.rm = TRUE) / sum(population[!cens10]) * 1e5,
+    lower = sum(deaths, na.rm = TRUE) / sum(population) * 1e5,
+    upper = sum(coalesce(deaths, 9)) / sum(population) * 1e5,
+    `Share censored` = scales::percent(mean(cens10), 1)
+  ) |>
+  filter(Counties >= 3) |>
+  arrange(desc(lower)) |>
+  slice_head(n = 8) |>
+  mutate(`Bounds (all cells)` = sprintf("%.0f – %.0f", lower, upper)) |>
+  select(State = state, Counties, lower, upper, `Mean of cell rates`, `Pooled, reported cells`, `Bounds (all cells)`, `Share censored`)
+tab(select(st, -lower, -upper), digits = 0)
+wv <- st |> filter(State == "WV")
+```
+
+Averaging cell rates gives the most inflated numbers, and the reported-cells rate is still above the upper bound. Once the denominator is corrected, West Virginia's rate falls from `r round(wv[["Mean of cell rates"]])` to between `r round(wv$lower)` and `r round(wv$upper)` per 100,000. That is still far above every other state, about double the next state's range. The official NCHS state figures tell the same story. They place West Virginia highest of all states by a wide margin (90.9 per 100,000 age-adjusted in 2021, versus 63.6 for the next-highest jurisdiction, D.C.) [@quickstats2021]. Our numbers are higher than published state rates because they cover only ages 15–74 and only counties in the universe (`r wv$Counties` of West Virginia's 55 counties); the smaller rural counties that never reach 10 deaths are missing entirely, so these are not state rates.
+
+# Main analysis: trends and the 2020 departure
+
+## Model
+
+We model the count of deaths $Y_{it}$ in county–age series $i$ and year $t$ with a negative binomial regression with population as an exposure offset:
+$$
+\log E[Y_{it}] = \log(\text{pop}_{it}) + \alpha_{a(i)} + \beta_{a(i)}\, (t - 2001) + \gamma_{a(i)}\, (t - 2013)_+ + \delta\, \mathbb{1}[t = 2020].
+$$
+Each age group $a$ has its own level $\alpha_a$, an annual slope $\beta_a$ for 2001–2013, and a change in slope $\gamma_a$ after 2013, so its growth rate after 2013 is $\beta_a + \gamma_a$. The 2020 indicator $\delta$ measures how far 2020 sits from the extrapolated 2013–2019 trend. We report exponentiated coefficients as annual percent changes and a rate ratio.
+
+This setup responds to three issues raised at the midpoint.
+
+* **Varying denominators.** Modelling counts with a $\log(\text{pop})$ offset, rather than averaging rates, weights each cell by its exposure: a county–age with 500,000 people counts for more than one with 20,000 [@hilbe2011].
+* **Overdispersion.** A Poisson model's dispersion estimate here is about `r round(summary(fit_qp)$dispersion, 1)`, far above 1. The negative binomial adds a variance term ($\theta$ = `r round(fit_main$theta, 1)`) fitted by maximum likelihood with `MASS::glm.nb` [@mass].
+* **Repeated measures.** Cells from the same county are correlated. We use standard errors clustered by county [@sandwich]. A random-effects (mixed) model is the natural alternative, but we leave it to the separate extra-credit assignment.
+
+**Trend shape.** The residuals from our midpoint model showed that one straight line per age group was too simple. @tbl-fit compares a linear trend, a hinge (piecewise linear), and a natural spline. We chose the hinge year by AIC over 2011–2018 (@fig-resid B in the appendix); 2013 fits best, which matches when illicitly manufactured fentanyl began spreading [@gladden2016]. The spline fits a little better still but uses 10 more parameters and has no interpretable "pre/post" slope, so we keep the hinge.
+
+```{r}
+#| label: tbl-fit
+#| tbl-cap: "Panel A: fit of three trend shapes on the balanced panel; lower AIC is better. Panel B: the 2020 rate ratio and 95% interval under different error models and standard errors."
+shape_aic |>
+  mutate(`Delta AIC` = sprintf("%.0f", AIC - min(AIC))) |>
+  transmute(Model, Parameters = as.character(Parameters), `Delta AIC`) |>
+  bind_rows(se_compare |> transmute(Model, Parameters = sprintf("%.2f", RR), `Delta AIC` = sprintf("%.2f – %.2f", lo, hi))) |>
+  tab(col.names = c("Model", "Parameters / 2020 RR", "Delta AIC / 95% CI"), align = "lrr") |>
+  kableExtra::pack_rows("A. Trend shape (balanced panel)", 1, 3) |>
+  kableExtra::pack_rows("B. Error model and standard errors (2020 rate ratio)", 4, 8)
+```
+
+Panel B of @tbl-fit shows why the choice of error model matters. A plain Poisson model gives a very narrow interval for the 2020 effect, and both quasi-Poisson and the negative binomial widen it considerably. The negative binomial also gives a smaller point estimate, because it weights small and large cells more evenly than Poisson, whose weights are proportional to the expected count. Clustering by county changes the negative binomial interval little, and adding a fixed effect for every county–age series (so only within-series change identifies the trend) gives similar answers.
+
+## Results on the balanced panel
+
+```{r}
+#| label: fig-trend
+#| fig-cap: "Pooled death rate per 100,000 in the balanced panel (points: observed, total deaths / total population) and the negative binomial fit (lines), by age group. Ages 15–64 are the only groups with series reported in all 20 years."
+#| fig-width: 8
+#| fig-height: 3.6
+panel |>
+  mutate(fit = fitted(fit_main)) |>
+  group_by(year, age) |>
+  summarise(observed = sum(deaths) / sum(population) * 1e5,
+            fitted = sum(fit) / sum(population) * 1e5, .groups = "drop") |>
+  ggplot(aes(year, colour = age)) +
+  geom_vline(xintercept = knot, linetype = 3, colour = "grey50") +
+  geom_point(aes(y = observed), size = 1.3) +
+  geom_line(aes(y = fitted), linewidth = 0.8) +
+  scale_colour_viridis_d(end = 0.9) +
+  labs(x = NULL, y = "Deaths per 100,000", colour = "Age group")
+```
+
+```{r}
+#| label: tbl-main
+#| tbl-cap: "Annual percent change in the death rate by age group and period, and the 2020 departure from trend. Negative binomial model on the balanced panel; 95% intervals use county-clustered standard errors."
+main_est |>
+  mutate(Estimate = pct(est, 1), `95% CI` = ci(lo, hi, 1)) |>
+  select(Term = term, Age = age, Estimate, `95% CI`) |>
+  tab()
+```
+
+@fig-trend and @tbl-main answer the first two research questions for the fixed set of `r n_distinct(panel$fips)` counties reported every year.
+
+* **Trends by age.** From 2001 to 2013, rates grew slowly, between `r pct(min(pre$est), 1)` and `r pct(max(pre$est), 1)` per year. After 2013, growth accelerated in every age group, to between `r pct(min(post$est), 1)` and `r pct(max(post$est), 1)` per year. Ages 35–44 and 55–64 had the fastest post-2013 growth; 15–24 and 45–54 the slowest. In practical terms, a 14% annual increase doubles a rate in a little over five years.
+* **The 2020 departure.** 2020 was `r pct(jump$est)` above the extrapolated 2013–2019 trend (95% CI `r ci(jump$lo, jump$hi)`). This is much smaller than the +48% we reported at the midpoint. That figure compared 2020 to a single straight line through 2001–2019, which under-predicted 2020 mostly because it ignored the post-2013 acceleration. Once the trend is allowed to bend, 2020 still stands out, but by a modest amount. Growth flattened in 2018 and then picked up again, so the trend we compare 2020 against is itself uncertain. The forecasting check in Section 4.4 shows how much that matters.
+
+The residual plot in the appendix (@fig-resid A) shows much less curvature by year than the midpoint's straight-line model. Median Pearson residuals sit slightly below zero, as expected for right-skewed counts, and are lowest in 2018–2019, the plateau years.
+
+## Sensitivity to suppression
+
+The balanced panel avoids censoring by using only the `r n_distinct(panel$fips)` counties that never drop below 10 deaths, and most of those are large. To see whether the conclusions depend on that choice, we refit the same model on the full universe of `r big(nrow(grid))` cells under the six treatments of censored cells listed in @fig-sens, at both the 10-death and 20-death thresholds. Imputing 0 is the "best case" (fewest deaths) and imputing the upper bound the "worst case". For random imputation we draw each censored count uniformly from its range 10 times and average; the estimates moved by at most `r sprintf("%.2f", max(sens$spread[sens$method == "random"]))` on the rate-ratio scale across draws, so the draw-to-draw variation is negligible next to the differences between methods.
+
+```{r}
+#| label: fig-sens
+#| fig-cap: "Sensitivity of the main estimates to how censored cells are handled. Points are estimates and bars 95% intervals (county-clustered). Left: annual percent change after 2013, by age group. Right: 2020 departure from trend. Colour gives the censoring threshold: < 10 deaths (suppressed only) or < 20 deaths (suppressed plus 'Unreliable')."
+#| fig-width: 8
+#| fig-height: 4.3
+sens_plot <- sens |>
+  mutate(method = factor(method_labels[method], levels = rev(method_labels)),
+         Threshold = factor(paste("<", c), levels = c("< 10", "< 20")))
+p_slope <- sens_plot |>
+  filter(term == "Annual change 2013-2019", age != "65-74") |>
+  ggplot(aes((est - 1) * 100, method, colour = Threshold)) +
+  geom_vline(xintercept = 0, colour = "grey60") +
+  geom_pointrange(aes(xmin = (lo - 1) * 100, xmax = (hi - 1) * 100),
+                  position = position_dodge(width = 0.6), size = 0.15) +
+  facet_wrap(~age, nrow = 1) +
+  labs(x = "Annual % change, 2013-2019", y = NULL)
+p_jump <- sens_plot |>
+  filter(term == "2020 vs. trend") |>
+  ggplot(aes((est - 1) * 100, method, colour = Threshold)) +
+  geom_vline(xintercept = 0, colour = "grey60") +
+  geom_pointrange(aes(xmin = (lo - 1) * 100, xmax = (hi - 1) * 100),
+                  position = position_dodge(width = 0.6), size = 0.15) +
+  labs(x = "2020 vs. trend (%)", y = NULL) +
+  theme(axis.text.y = element_blank())
+p_slope + p_jump + plot_layout(widths = c(5, 1.2), guides = "collect") &
+  scale_colour_manual(values = c("< 10" = "#1b6ca8", "< 20" = "#d1495b")) &
+  theme(legend.position = "bottom")
+```
+
+```{r}
+#| label: sens-numbers
+s_post <- sens |> filter(term == "Annual change 2013-2019", age != "65-74")
+s_pre <- sens |> filter(term == "Annual change 2001-2013", age != "65-74")
+s_jump <- sens |> filter(term == "2020 vs. trend")
+accel <- inner_join(s_pre, s_post, by = c("c", "method", "age"), suffix = c("_pre", "_post")) |>
+  mutate(faster = est_post > est_pre)
+z <- s_pre |> filter(method == "zero", c == 10)
+```
+
+@fig-sens leads to a few conclusions. The broad patterns hold up well, while the exact sizes of the effects depend on the assumption.
+
+* **Acceleration after 2013 is robust.** In `r sum(accel$faster)` of `r nrow(accel)` scenario × age combinations, the post-2013 growth rate exceeds the 2001–2013 rate, and every post-2013 estimate is positive (range `r pct(min(s_post$est))` to `r pct(max(s_post$est))` per year).
+* **The size of the growth depends on the assumption, in predictable directions.** The worst-case imputation (every censored cell at the upper bound) shrinks growth, since it raises early, heavily censored years most. The best case (all zeros) inflates it, and inflates pre-2013 growth most of all (up to `r pct(max(z$est))` per year at ages `r z$age[which.max(z$est)]`), because early years then have mostly zeros. The two middle-of-the-range imputations (half the bound, random) agree closely with the balanced panel at the 10-death threshold.
+* **Treating "Unreliable" cells as censored** (the < 20 threshold) pulls the imputation estimates toward zero growth, because it replaces real counts of 10–19 with guesses. Some loss is expected when we throw away information, and the result gives a sense of how much those cells could matter.
+* **The 2020 departure is positive in `r sum(s_jump$est > 1)` of `r nrow(s_jump)` scenarios** (range `r pct(min(s_jump$est))` to `r pct(max(s_jump$est))`), but its interval includes zero in some. It is smallest under complete-case analysis, where 2020's many newly reported cells (just past the threshold, with low rates) dilute the year.
+* **Complete-case analysis on all reported cells is the most misleading.** It mixes a changing set of cells, and its pre-2013 slopes are inflated for most ages because cells enter the data exactly when their counts rise.
+
+Overall, rates rose in every age group, growth sped up after about 2013 under every assumption we tried, and 2020 was above trend under most of them. The exact annual percentages depend on how censored cells are handled, although the balanced panel and the two middle imputations give similar values.
+
+## Can the trend forecast held-out years?
+
+As a check on whether the fitted trend is a useful description, we trained the model (with county effects, no 2020 term) on 2001–2017 and forecast 2018–2019, then trained on 2001–2019 and forecast 2020. The baseline is the simplest reasonable forecast: each series' last observed rate times the new population. We score both methods on the balanced panel using mean absolute error (MAE), in deaths per cell and per 100,000 people, along with the mean signed error (bias). MAE is easy to read in the units we care about and is not dominated by a few very large counties the way squared error would be, while bias shows whether a method systematically over- or under-predicts.
+
+```{r}
+#| label: tbl-forecast
+#| tbl-cap: "Forecast accuracy on held-out years, balanced panel. Bias is mean predicted minus observed deaths per cell (positive = over-prediction)."
+forecast |> tab(digits = 1)
+fc <- split(forecast, forecast$Test)
+```
+
+The trend model loses to the naive baseline for 2018–2019 (@tbl-forecast): it extrapolated the steep 2013–2017 growth into a two-year plateau and over-predicted by `r round(fc[["2018-2019"]]$Bias[fc[["2018-2019"]]$Method == "Negative binomial trend"], 1)` deaths per cell. For 2020, both methods under-predict, by `r round(-fc[["2020"]]$Bias[2], 1)` (trend) and `r round(-fc[["2020"]]$Bias[1], 1)` (baseline) deaths per cell. The trend model describes the past well, but it is not a dependable short-term forecaster, because shocks like the 2018 dip and the 2020 surge are large relative to the trend. This is also why the estimated size of the 2020 departure depends on the trend it is measured against.
+
+# Discussion, limitations and conclusions
+
+## Conclusions
+
+1. **Trends by age (RQ1).** In counties with enough deaths to be reported, unintentional drug poisoning death rates rose in every age group from 2001 to 2020. Growth was slow through about 2013 and then accelerated to roughly 8–17% per year, fastest at ages 35–44 and 55–64.
+2. **2020 (RQ2).** 2020 was above the extrapolated 2013–2019 trend, by `r pct(jump$est)` in the main model (95% CI `r ci(jump$lo, jump$hi)`). The midpoint's +48% largely reflected a mis-specified straight-line trend. We cannot attribute the 2020 excess to the pandemic or any other cause from these data.
+3. **Suppression (RQ3).** Censoring is common, affecting `r scales::percent(mean(grid$cens10), 1)` of cells in the universe, and it is concentrated in small counties and early years. In principle it could change the trend a lot. In practice, the best-case and worst-case imputations bracket the main estimates, and every version agrees on the direction of the trend and on the acceleration. Rates computed from reported cells only, or by averaging county rates, are inflated. West Virginia's lead survives a correct denominator.
+
+## Limitations {#sec-limits}
+
+* **Coverage and generalization.** Our universe contains only the `r n_distinct(grid$fips)` counties with at least one reported county–age cell. The roughly 2,500 counties that never reach 10 deaths in any age group are absent, along with their populations, so we cannot compute true state or national rates. The balanced panel is `r n_distinct(panel$fips)` mostly large counties. Our results describe places with enough deaths to be counted, and they should not be extended to small rural counties. This is also our response to the peer comment that most West Virginia deaths are rural. At the midpoint we planned to compare against a state-level WONDER query, which has less suppression. We decided not to re-pull the data and relied on the within-file bounds instead, so that comparison remains a useful next step.
+* **Censoring is MNAR.** Our imputations are intentionally simple. They show the range of plausible answers rather than a single best estimate, and they do not account for the uncertainty of the imputed values. More principled approaches (e.g., censored likelihoods or multiple imputation) are left for the extra-credit assignment.
+* **Measurement varies across places and time.** Whether a death is ruled an accident and attributed to drugs depends on medical examiner versus coroner systems, toxicology testing and investigation practice, all of which differ across states and changed over 2001–2020. Some apparent geographic or time differences may reflect certification rather than mortality. Population estimates switch from intercensal (2001–2009) to postcensal (later years) series, a small source of inconsistency over time.
+* **County size is an estimate.** We approximated county size from age-group populations rather than re-querying WONDER for the NCHS urban–rural codes [@ingram2014]. The estimate can misclassify counties near the 250,000 and 1 million cut-offs, and size is not the same as rurality.
+* **No explanatory covariates and no causal design.** Sex, race, drug type and policy are absent. The reasons for the 2013 acceleration (widely attributed to illicitly manufactured fentanyl [@gladden2016]) and for the 2020 increase are context from the literature, not findings of this analysis.
+* **Model assumptions.** The negative binomial assumes a common dispersion across cells and a log-linear piecewise trend. The 2013 hinge was chosen from the data, so its intervals are somewhat optimistic. The 65–74 group is only estimable in the imputed scenarios and is too sparse to interpret.
+
+# References {.unnumbered}
+
+::: {#refs}
+:::
+
+Software: R [@r], tidyverse [@tidyverse], MASS [@mass], sandwich [@sandwich], patchwork [@patchwork], knitr [@knitr], kableExtra [@kableextra], and Quarto [@quarto] for rendering.
+
+\newpage
+
+# Appendix A: Response to feedback {.unnumbered}
+
+**Instructor feedback**
+
+| Comment | Response |
+|---|---|
+| Quantify how often suppression happens; it is left-censoring (MNAR). | Section 3.1 and @fig-censoring: `r scales::percent(mean(grid$cens10), 1)` of universe cells are suppressed (`r scales::percent(by_year$c10[1], 1)` in 2001, `r scales::percent(by_year$c10[20], 1)` in 2020), with an upper bound on hidden deaths. We describe the problem as left-censoring / MNAR in Section 1. |
+| Compare complete-case, simple imputations (0, half bound, upper bound, random) and best/worst case. | Section 4.3 and @fig-sens fit the main model under all six treatments. Zero and upper-bound are the best and worst cases. |
+| Population is missing for suppressed rows; borrow it from other years. | Done (Section 2.2, item 4): log-linear interpolation within each county–age series, validated by leave-one-out (median error `r scales::percent(median(pop_check$ape), 0.1)`). |
+| Treat "Unreliable" (<20) the same as missing (<10). | Every sensitivity analysis is run at both thresholds (@fig-sens, red). |
+| Rates with varying denominators; consider weighting, exposure offsets or negative binomial. | The main model is a negative binomial with a log-population offset (Section 4.1); @tbl-fit compares Poisson, quasi-Poisson and negative binomial. All descriptive rates are pooled (total deaths / total population). |
+| WV result probably reflects averaging rates over small counties. | Section 3.3 and @tbl-states. The midpoint figure was a pooled rate over reported cells, which is still inflated because censored cells' populations are missing from the denominator. With correct bounds WV falls from `r round(wv[["Mean of cell rates"]])` (mean of rates) to `r wv[["Bounds (all cells)"]]` per 100,000, but remains highest, consistent with published NCHS state rankings [@quickstats2021]. |
+
+**Peer feedback**
+
+| Question | Response |
+|---|---|
+| What makes a value "Unreliable"? | CDC WONDER's rule: any rate based on fewer than 20 deaths [@wonderdoc]. We checked that the label appears exactly for counts 10–19 (Section 2.2). |
+| Would results change if we excluded or censored cells under 20? | Yes in magnitude, not in direction: @fig-sens (red). |
+| How could excluding suppressed cells bias results, rather than just shrink the sample? | Censoring depends on the outcome, so reported cells over-represent bad years. Reported-cells-only rates exceed even the worst-case bound (@fig-size-rates), and complete-case trends are distorted (Section 4.3). |
+| Is suppression biased against rural counties? Would urban/rural classification help? | Yes: small counties are censored in `r scales::percent(mean(grid$cens10[grid$size == "Small (<250k)"]), 1)` of cells vs. `r scales::percent(mean(grid$cens10[grid$size == "Large (>1M)"]), 1)` for large ones (@fig-censoring). We added a county-size proxy (@fig-size-rates); these are estimates, not the official NCHS codes (Section 2.2, Section 5.2). |
+| Most WV deaths are rural, but "generalization" excludes rural counties. | Agreed; we now state that our WV rate covers only 20 of 55 counties and is not a state rate (Section 3.3, Section 5.2). |
+| How are deaths determined intentional or unintentional? | Manner of death on the death certificate, coded to ICD-10 X40–X44 (Section 2.1). |
+| How do measurement differences across counties, states and time affect the analysis? | Discussed in Section 5.2; certification practice is a real limitation we cannot correct with these data. |
+| Why the jump in 2015? | The data place the acceleration at about 2013 (@fig-resid B), consistent with the spread of illicitly manufactured fentanyl [@gladden2016]; our data cannot show the cause. |
+| Mixed model vs. adjusted SEs? | We use county-clustered SEs and a fixed-effects check (@tbl-fit); a mixed model is reserved for the extra-credit assignment. |
+
+# Appendix B: Model diagnostics {.unnumbered}
+
+```{r}
+#| label: fig-resid
+#| fig-cap: "Diagnostics for the main model. (A) Pearson residuals by year; the hinge removes most of the curvature seen at the midpoint. (B) AIC of the hinge model by knot year; 2013 is the minimum."
+#| fig-width: 8
+#| fig-height: 3
+r1 <- tibble(year = panel$year, resid = residuals(fit_main, type = "pearson")) |>
+  ggplot(aes(factor(year), resid)) +
+  geom_boxplot(outlier.alpha = 0.3, outlier.size = 0.5) +
+  geom_hline(yintercept = 0, linetype = 2) +
+  scale_x_discrete(breaks = seq(2001, 2020, 3)) +
+  labs(title = "A. Pearson residuals", x = NULL, y = NULL)
+r2 <- knot_aic |>
+  ggplot(aes(knot, AIC - min(AIC))) +
+  geom_line() + geom_point() +
+  labs(title = "B. Delta AIC by knot year", x = "Knot year", y = NULL)
+r1 + r2 + plot_layout(widths = c(2, 1))
+```
+
+# Appendix C: Reproducibility {.unnumbered}
+
+All code, data and the rendered report are available at <https://github.com/NoahYasbin/CDC-WONDER-Multiple-Causes-of-Death>. To reproduce, clone the repository and work in its top folder; `README.md` there gives the exact commands.
+
+All results come from two files in that folder. `analysis.R` reads the CDC WONDER export, builds the completed grid, fits every model and saves `analysis_results.RData`; `final_report.qmd` loads those results and renders this report (it re-runs `analysis.R` automatically if the results are missing or older than the script). From a clean R session in the project folder, `quarto render final_report.qmd` reproduces everything (about two minutes). Random imputation uses `set.seed(380)`. The analysis was run with `r R.version.string`; required packages are tidyverse, MASS, sandwich, patchwork, knitr and kableExtra (see `README.md`).
+
+# Appendix D: Contributions {.unnumbered}
+
+**Noah Yasbin** designed the statistical analysis and wrote `analysis.R`: completing the county–age–year grid, interpolating the missing populations, the negative binomial trend model and its choice of trend shape, county-clustered standard errors, the sensitivity analysis under six treatments of censored cells at both thresholds, and the forecasting check. Noah also wrote the main analysis section (Section 4) and set up the reproducible Quarto workflow.
+
+**Jasmine Randhawa** led the data description and exploratory analysis (Sections 2–3), including the county-size classification, the censoring figures and the West Virginia comparison. Jasmine also wrote the introduction, the discussion and limitations (Section 5) and the response to feedback (Appendix A), and assembled the references.
+
+Both members interpreted the results together, revised the full report, and shared equally in preparing and delivering the midpoint presentation.
+
+Our third group member, William Dong, did not contribute to the analysis, the report or the presentation.
+
