@@ -59,7 +59,7 @@ by_year <- grid |>
 
 # Introduction and research questions
 
-Drug overdose is one of the largest causes of premature death in the United States. National overdose death rates roughly quadrupled between 2001 and 2020, in waves usually described as prescription opioids (2000s), heroin (from about 2010), and illicitly manufactured fentanyl (from about 2013) [@hedegaard2021; @gladden2016]. 2020, the first year of the COVID-19 pandemic, was the deadliest year on record at the time [@hedegaard2021; @friedman2021].
+Drug overdose is one of the largest causes of premature death in the United States. The national age-adjusted overdose death rate roughly quadrupled between 2001 and 2020, from 6.8 to 28.3 deaths per 100,000 [@hedegaard2021]. The opioid part of this crisis is usually described as three waves: prescription opioids starting in the 1990s, heroin from about 2010, and synthetic opioids, mainly illicitly manufactured fentanyl, from about 2013 [@ciccarone2019; @cdcwaves; @gladden2016]. 2020, the first year of the COVID-19 pandemic, was the deadliest year on record at the time [@hedegaard2021; @friedman2021].
 
 In this project we study county-level counts of **unintentional** drug poisoning deaths from CDC WONDER, broken down by year and ten-year age group. One feature of the data ends up shaping almost every decision we make. CDC suppresses any cell with fewer than 10 deaths, and it labels any rate based on fewer than 20 deaths as "Unreliable" [@wonderdoc]. That means a row is missing precisely because its death count is small, so the missing rows are not missing at random. This is known as left-censoring [@quick2019], and it is a form of missing-not-at-random (MNAR) data [@littlerubin2019].
 
@@ -242,7 +242,7 @@ main_est |>
 * **Trends by age.** From 2001 to 2013, rates grew slowly, between `r pct(min(pre$est), 1)` and `r pct(max(pre$est), 1)` per year. After 2013, growth accelerated in every age group, to between `r pct(min(post$est), 1)` and `r pct(max(post$est), 1)` per year. Ages 35–44 and 55–64 had the fastest post-2013 growth; 15–24 and 45–54 the slowest. In practical terms, a 14% annual increase doubles a rate in a little over five years.
 * **The 2020 departure.** 2020 was `r pct(jump$est)` above the extrapolated 2013–2019 trend (95% CI `r ci(jump$lo, jump$hi)`). This is much smaller than the +48% we reported at the midpoint. That figure compared 2020 to a single straight line through 2001–2019, which under-predicted 2020 mostly because it ignored the post-2013 acceleration. Once the trend is allowed to bend, 2020 still stands out, but by a modest amount. Growth flattened in 2018 and then picked up again, so the trend we compare 2020 against is itself uncertain. The forecasting check in Section 4.4 shows how much that matters.
 
-The residual plot in the appendix (@fig-resid A) shows much less curvature by year than the midpoint's straight-line model. Median Pearson residuals sit slightly below zero, as expected for right-skewed counts, and are lowest in 2018–2019, the plateau years.
+Appendix B checks the model's assumptions. Residuals by year (@fig-resid A) show much less curvature than the midpoint's straight-line model did. Plotting residuals against fitted values (@fig-resid C) shows that their spread stays roughly constant, which supports the negative binomial variance assumption. It also shows that the main model leaves some differences in level between counties unexplained. Adding a fixed effect for each county–age series removes that pattern (@fig-resid D), and it changes the 2020 estimate only slightly (@tbl-fit, Panel B).
 
 ## Sensitivity to suppression
 
@@ -325,7 +325,7 @@ The trend model loses to the naive baseline for 2018–2019 (@tbl-forecast): it 
 * **Measurement varies across places and time.** Whether a death is ruled an accident and attributed to drugs depends on medical examiner versus coroner systems, toxicology testing and investigation practice, all of which differ across states and changed over 2001–2020. Some apparent geographic or time differences may reflect certification rather than mortality. Population estimates switch from intercensal (2001–2009) to postcensal (later years) series, a small source of inconsistency over time.
 * **County size is an estimate.** We approximated county size from age-group populations rather than re-querying WONDER for the NCHS urban–rural codes [@ingram2014]. The estimate can misclassify counties near the 250,000 and 1 million cut-offs, and size is not the same as rurality.
 * **No explanatory covariates and no causal design.** Sex, race, drug type and policy are absent. The reasons for the 2013 acceleration (widely attributed to illicitly manufactured fentanyl [@gladden2016]) and for the 2020 increase are context from the literature, not findings of this analysis.
-* **Model assumptions.** The negative binomial assumes a common dispersion across cells and a log-linear piecewise trend. The 2013 hinge was chosen from the data, so its intervals are somewhat optimistic. The 65–74 group is only estimable in the imputed scenarios and is too sparse to interpret.
+* **Model assumptions.** The negative binomial assumes a common dispersion across cells and a log-linear piecewise trend. The main model also gives every series in an age group the same level, which Appendix B shows leaves some county-to-county differences unexplained; a fixed-effects version fixes the fit without changing the conclusions. The 2013 hinge was chosen from the data, so its intervals are somewhat optimistic. The 65–74 group is only estimable in the imputed scenarios and is too sparse to interpret.
 
 # References {.unnumbered}
 
@@ -333,8 +333,6 @@ The trend model loses to the naive baseline for 2018–2019 (@tbl-forecast): it 
 :::
 
 Software: R [@r], tidyverse [@tidyverse], MASS [@mass], sandwich [@sandwich], patchwork [@patchwork], knitr [@knitr], kableExtra [@kableextra], and Quarto [@quarto] for rendering.
-
-\newpage
 
 # Appendix A: Response to feedback {.unnumbered}
 
@@ -363,13 +361,14 @@ Software: R [@r], tidyverse [@tidyverse], MASS [@mass], sandwich [@sandwich], pa
 | Why the jump in 2015? | The data place the acceleration at about 2013 (@fig-resid B), consistent with the spread of illicitly manufactured fentanyl [@gladden2016]; our data cannot show the cause. |
 | Mixed model vs. adjusted SEs? | We use county-clustered SEs and a fixed-effects check (@tbl-fit); a mixed model is reserved for the extra-credit assignment. |
 
-# Appendix B: Model diagnostics {.unnumbered}
+# Appendix B: Diagnostic checking {.unnumbered}
 
 ```{r}
 #| label: fig-resid
-#| fig-cap: "Diagnostics for the main model. (A) Pearson residuals by year; the hinge removes most of the curvature seen at the midpoint. (B) AIC of the hinge model by knot year; 2013 is the minimum."
+#| fig-cap: "Diagnostic checks. (A) Pearson residuals of the main model by year. (B) AIC of the hinge model by knot year; 2013 is the minimum. (C) Pearson residuals against fitted deaths for the main model, with a smoothed trend line (red). (D) The same plot for the model with a fixed effect for each county–age series. Fitted values are on a log scale."
 #| fig-width: 8
-#| fig-height: 3
+#| fig-height: 4.6
+#| fig-pos: "H"
 r1 <- tibble(year = panel$year, resid = residuals(fit_main, type = "pearson")) |>
   ggplot(aes(factor(year), resid)) +
   geom_boxplot(outlier.alpha = 0.3, outlier.size = 0.5) +
@@ -380,8 +379,26 @@ r2 <- knot_aic |>
   ggplot(aes(knot, AIC - min(AIC))) +
   geom_line() + geom_point() +
   labs(title = "B. Delta AIC by knot year", x = "Knot year", y = NULL)
-r1 + r2 + plot_layout(widths = c(2, 1))
+rf <- function(fit, title) tibble(fitted = fitted(fit), resid = residuals(fit, type = "pearson")) |>
+  ggplot(aes(fitted, resid)) +
+  geom_point(alpha = 0.15, size = 0.5) +
+  geom_hline(yintercept = 0, linetype = 2) +
+  geom_smooth(method = "loess", formula = y ~ x, se = FALSE, colour = "firebrick", linewidth = 0.8) +
+  scale_x_log10() +
+  coord_cartesian(ylim = c(-3, 6)) +
+  labs(title = title, x = "Fitted deaths (log scale)", y = NULL)
+(r1 + r2 + plot_layout(widths = c(2, 1))) /
+  (rf(fit_main, "C. Residuals vs. fitted, main model") + rf(fit_fe, "D. Residuals vs. fitted, series fixed effects"))
 ```
+
+```{r}
+#| label: resid-numbers
+rbin <- function(fit) tibble(f = fitted(fit), r = residuals(fit, type = "pearson")) |>
+  mutate(bin = ntile(f, 5)) |> group_by(bin) |> summarise(m = mean(r), s = sd(r))
+rb_main <- rbin(fit_main); rb_fe <- rbin(fit_fe)
+```
+
+We checked three assumptions. First, **the trend shape**: residuals by year (panel A) no longer show the steady curvature of the midpoint's straight-line model, though they dip in 2018–2019, the plateau years. The median sits a little below zero, which is normal for right-skewed counts. Second, **the variance**: under a correct negative binomial model, Pearson residuals should have roughly constant spread at every fitted value. Splitting the cells into fifths by fitted value, the standard deviation of the residuals ranges from `r sprintf("%.2f", min(rb_main$s))` to `r sprintf("%.2f", max(rb_main$s))` (panel C), so the variance assumption looks reasonable, with slightly less spread for the largest counts. Third, **the mean**: the red line in panel C slopes downward, from an average residual of `r sprintf("%+.2f", rb_main$m[1])` in the lowest fifth to `r sprintf("%+.2f", rb_main$m[5])` in the highest. The main model gives every series in an age group the same level, so it over-predicts big counties with relatively low rates and under-predicts small counties with high ones. Giving each county–age series its own level fixes this (panel D, averages between `r sprintf("%+.2f", min(rb_fe$m))` and `r sprintf("%+.2f", max(rb_fe$m))`), and it also reduces the overdispersion ($\theta$ rises from `r round(fit_main$theta, 1)` to `r round(fit_fe$theta, 1)`). The 2020 estimate under that model is similar (@tbl-fit, Panel B), so we keep the simpler model for the main results and treat the fixed-effects version as a robustness check.
 
 # Appendix C: Reproducibility {.unnumbered}
 

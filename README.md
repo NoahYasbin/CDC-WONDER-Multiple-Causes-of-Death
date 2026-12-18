@@ -30,7 +30,6 @@ Rscript analysis.R
 | `analysis.R` | Wrangling, grid completion, population interpolation, every model; saves `analysis_results.RData` |
 | `final_report.qmd` | Final report: figures, tables, narrative (no code shown) |
 | `references.bib` | Bibliography |
-| `midpoint_presentation.qmd`, `slides/` | Midpoint presentation (not needed for the report) |
 
 ## Requirements
 
